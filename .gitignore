@@ -1,0 +1,15 @@
+# build output
+dist/
+
+# dependencies
+node_modules/
+
+# logs
+auth_info_baileys/
+
+# environment variables
+.env
+google-credentials.json
+
+# macOS-specific files
+.DS_Store

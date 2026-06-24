@@ -1,0 +1,38 @@
+[
+  {
+    "nombre": "bisquet",
+    "precio": "$15",
+    "imagen": "./imagenes/bisquet.png",
+    "palabras_clave": ["bisquet", "bisq"]
+  },
+  {
+    "nombre": "concha",
+    "precio": "$8",
+   "imagen": "./imagenes/concha.png",
+    "palabras_clave": ["concha", "concha"]
+  },
+  {
+    "nombre": "cuernito",
+    "precio": "$25",
+    "imagen": "./imagenes/cuernito.png",
+    "palabras_clave": ["cuernito", "cuerno"]
+  },
+  {
+    "nombre": "de azucar",
+    "precio": "$8",
+   "imagen": "./imagenes/de azucar.png",
+    "palabras_clave": ["azucar", "azu"]
+  },
+  {
+    "nombre": "dona",
+    "precio": "$25",
+    "imagen": "./imagenes/dona.png",
+    "palabras_clave": ["dona"]
+  },
+  {
+    "nombre": "oreja",
+    "precio": "$25",
+    "imagen": "./imagenes/oreja.png",
+    "palabras_clave": ["oreja"]
+  }
+]
