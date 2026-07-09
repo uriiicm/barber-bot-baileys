@@ -1,5 +1,5 @@
 // index.js
-// Bot de WhatsApp: Baileys + IA gratuita (Groq) + catálogo de imágenes
+// Bot de WhatsApp: Baileys + IA con Google Gemini + catálogo de imágenes
 // + números excluidos + citas en Google Calendar con asignación automática
 // de empleado (prioridad, horario laboral y hora de comida) + activación/horario
 // general controlados desde una hoja de Google Sheets.
@@ -17,16 +17,15 @@
 //   imagenes/
 //
 // .env necesario:
-//   GROQ_API_KEY=tu_api_key_de_groq
+//   GEMINI_API_KEY=tu_api_key_de_gemini
 //   CALENDAR_TIMEZONE=America/Mexico_City
 //   DURACION_CITA_MIN=45
 //   GOOGLE_SHEET_ID=id_de_tu_hoja_de_calculo
-//   GOOGLE_SHEET_RANGE=Empleados!A2:F
+//   GOOGLE_SHEET_RANGE=Empleados!A1:F
 //   GOOGLE_CONFIG_RANGE=Configuracion!A1:B20
 //
 // HOJA "Empleados" (columnas A-F):
 //   Nombre | Prioridad | ID_Calendario | Hora_inicio | Hora_fin | Hora_comida
-//   Ej:     Juan | 1 | juan@gmail.com | 10:00 | 18:00 | 14:00-15:00
 //
 // HOJA "Configuracion" (columnas A-B, clave/valor):
 //   Activo          | SI
@@ -44,8 +43,9 @@ import fs from 'fs/promises';
 import { google } from 'googleapis';
 import 'dotenv/config';
 
-const GROQ_API_KEY = process.env.GROQ_API_KEY;
-const GROQ_MODEL = 'llama-3.1-8b-instant';
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
+const GEMINI_MODEL = 'gemini-3.5-flash';
+const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
 
 const CONTEXT_FILE = './contexto.txt';
 const PRODUCTS_FILE = './productos.json';
@@ -55,7 +55,7 @@ const GOOGLE_CREDENTIALS_FILE = './google-credentials.json';
 const CALENDAR_TIMEZONE = process.env.CALENDAR_TIMEZONE || 'America/Mexico_City';
 const DURACION_CITA_MIN = Number(process.env.DURACION_CITA_MIN || 45);
 const SHEET_ID = process.env.GOOGLE_SHEET_ID;
-const SHEET_RANGE = process.env.GOOGLE_SHEET_RANGE || 'Empleados!A2:F';
+const SHEET_RANGE = process.env.GOOGLE_SHEET_RANGE || 'Empleados!A1:Z1000';
 const CONFIG_SHEET_RANGE = process.env.GOOGLE_CONFIG_RANGE || 'Configuracion!A1:B20';
 
 const MIN_DELAY_MS = 3000;
@@ -164,16 +164,6 @@ function toRFC3339(fecha, hora, timeZone) {
   return `${fecha}T${hora}:00${offset}`;
 }
 
-function dentroDeHorario(hora, horaInicio, horaFin) {
-  const minutos = horaToMinutos(hora);
-  return minutos >= horaToMinutos(horaInicio) && minutos <= horaToMinutos(horaFin);
-}
-
-function horaActualEnZona(timeZone) {
-  const dtf = new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', hour: '2-digit', minute: '2-digit' });
-  return dtf.format(new Date());
-}
-
 function horaToMinutos(hora) {
   const [h, m] = hora.split(':').map(Number);
   return h * 60 + m;
@@ -185,6 +175,16 @@ function minutosToHora(min) {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 }
 
+function dentroDeHorario(hora, horaInicio, horaFin) {
+  const minutos = horaToMinutos(hora);
+  return minutos >= horaToMinutos(horaInicio) && minutos <= horaToMinutos(horaFin);
+}
+
+function horaActualEnZona(timeZone) {
+  const dtf = new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', hour: '2-digit', minute: '2-digit' });
+  return dtf.format(new Date());
+}
+
 function parseRangoComida(rango) {
   if (!rango) return null;
   const [inicio, fin] = rango.split('-').map((s) => s.trim());
@@ -193,28 +193,37 @@ function parseRangoComida(rango) {
 }
 
 // ---------- Google Sheets: empleados ----------
+// Lee las columnas por NOMBRE de encabezado (fila 1), no por posición,
+// así no importa el orden de las columnas en tu hoja.
 async function loadEmployees() {
+  console.log("SHEET_ID",SHEET_ID);
+  
   if (!SHEET_ID) return [];
   const sheets = google.sheets({ version: 'v4', auth: googleAuth });
   const res = await sheets.spreadsheets.values.get({ spreadsheetId: SHEET_ID, range: SHEET_RANGE });
   const rows = res.data.values || [];
+  if (rows.length < 2) return [];
+
+  const headers = rows[0].map((h) => (h || '').trim().toLowerCase());
+  const col = (nombreColumna) => headers.indexOf(nombreColumna);
+
+  const iNombre = col('nombre');
+  const iPrioridad = col('prioridad');
+  const iCalendario = col('id_calendario');
+  const iInicio = col('hora_inicio');
+  const iFin = col('hora_fin');
+  const iComida = col('hora_comida');
 
   return rows
-    .filter((r) => r[0] && r[2])
+    .slice(1)
+    .filter((r) => r[iNombre] && r[iCalendario])
     .map((r) => ({
-      // nombre: r[0],
-      // prioridad: Number(r[1] || 99),
-      // calendarId: r[2],
-      // horaInicio: r[3] || '00:00',
-      // horaFin: r[4] || '23:59',
-      // comida: parseRangoComida(r[5]),
-
-      calendarId: r[0],
-      nombre: r[1],
-      prioridad: Number(r[2] || 99),
-      comida: parseRangoComida(r[3]),
-      horaInicio: r[4] || '00:00',
-      horaFin: r[5] || '23:59',
+      nombre: r[iNombre],
+      prioridad: Number(r[iPrioridad] || 99),
+      calendarId: r[iCalendario],
+      horaInicio: r[iInicio] || '00:00',
+      horaFin: r[iFin] || '23:59',
+      comida: parseRangoComida(r[iComida]),
     }))
     .sort((a, b) => a.prioridad - b.prioridad);
 }
@@ -245,7 +254,7 @@ function botEstaActivo(config) {
 function dentroDeHorarioNegocio(config) {
   const inicio = config.horario_inicio;
   const fin = config.horario_fin;
-  if (!inicio || !fin) return true; // si no está configurado, no restringe
+  if (!inicio || !fin) return true;
   const horaActual = horaActualEnZona(CALENDAR_TIMEZONE);
   return dentroDeHorario(horaActual, inicio, fin);
 }
@@ -262,14 +271,17 @@ async function empleadoLibre(calendarId, fecha, hora) {
     requestBody: { timeMin, timeMax, items: [{ id: calendarId }] },
   });
 
+  console.log('Consultando:', timeMin, '-', timeMax);
+  console.log('Respuesta completa:', JSON.stringify(res.data, null, 2));
+
   const ocupado = res.data.calendars?.[calendarId]?.busy || [];
   return ocupado.length === 0;
 }
 
-// Devuelve { empleado, motivo } donde motivo es null (si se asignó), 'comida' o 'ocupado'
 async function asignarEmpleadoDisponible(fecha, hora) {
   const empleados = await loadEmployees();
   let algunoEnComida = false;
+console.log("empleados",empleados);
 
   for (const emp of empleados) {
     if (!dentroDeHorario(hora, emp.horaInicio, emp.horaFin)) continue;
@@ -290,8 +302,6 @@ async function asignarEmpleadoDisponible(fecha, hora) {
   return { empleado: null, motivo: algunoEnComida ? 'comida' : 'ocupado' };
 }
 
-// Busca el horario libre más cercano a la hora solicitada (antes o después),
-// en saltos de 30 min, hasta 3 horas de rango. Respeta horario laboral y comida.
 async function buscarHorarioCercano(fecha, horaSolicitada) {
   const base = horaToMinutos(horaSolicitada);
   const paso = 30;
@@ -324,25 +334,26 @@ async function crearCitaEnCalendario({ nombre_cliente, servicio, fecha, hora, ca
   return res.data;
 }
 
-// ---------- IA (Groq) con function calling para agendar citas ----------
-const tools = [
+// ---------- IA (Gemini) con function calling para agendar citas ----------
+const GEMINI_TOOLS = [
   {
-    type: 'function',
-    function: {
-      name: 'agendar_cita',
-      description:
-        'Agenda una cita. Solo úsala cuando el cliente ya confirmó nombre, servicio, fecha y hora exactos.',
-      parameters: {
-        type: 'object',
-        properties: {
-          nombre_cliente: { type: 'string', description: 'Nombre del cliente' },
-          servicio: { type: 'string', description: 'Servicio solicitado, ej. corte de cabello, barba' },
-          fecha: { type: 'string', description: 'Fecha de la cita en formato YYYY-MM-DD' },
-          hora: { type: 'string', description: 'Hora de la cita en formato 24h HH:MM' },
+    functionDeclarations: [
+      {
+        name: 'agendar_cita',
+        description:
+          'Agenda una cita. Solo úsala cuando el cliente ya confirmó nombre, servicio, fecha y hora exactos.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            nombre_cliente: { type: 'STRING', description: 'Nombre del cliente' },
+            servicio: { type: 'STRING', description: 'Servicio solicitado, ej. corte de cabello, barba' },
+            fecha: { type: 'STRING', description: 'Fecha de la cita en formato YYYY-MM-DD' },
+            hora: { type: 'STRING', description: 'Hora de la cita en formato 24h HH:MM' },
+          },
+          required: ['nombre_cliente', 'servicio', 'fecha', 'hora'],
         },
-        required: ['nombre_cliente', 'servicio', 'fecha', 'hora'],
       },
-    },
+    ],
   },
 ];
 
@@ -368,68 +379,73 @@ function buildSystemPrompt(contextText, products) {
   ].join('\n');
 }
 
+// Convierte nuestro historial interno (role: 'user' | 'assistant') al formato de Gemini (role: 'user' | 'model')
+function toGeminiContents(history) {
+  return history.map((m) => ({
+    role: m.role === 'assistant' ? 'model' : 'user',
+    parts: [{ text: m.content }],
+  }));
+}
+
 async function getAIResponse(chatId, userText, contextText, products) {
   const history = historyByChat.get(chatId) || [];
   history.push({ role: 'user', content: userText });
 
-  const messages = [
-    { role: 'system', content: buildSystemPrompt(contextText, products) },
-    ...history.slice(-MAX_HISTORY),
-  ];
+  const body = {
+    systemInstruction: { parts: [{ text: buildSystemPrompt(contextText, products) }] },
+    contents: toGeminiContents(history.slice(-MAX_HISTORY)),
+    tools: GEMINI_TOOLS,
+    generationConfig: { temperature: 0.5, maxOutputTokens: 1024, thinkingConfig: { thinkingBudget: 0 } },
+  };
 
-  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+  const res = await fetch(GEMINI_URL, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${GROQ_API_KEY}` },
-    body: JSON.stringify({ model: GROQ_MODEL, messages, tools, tool_choice: 'auto', temperature: 0.5, max_tokens: 300 }),
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': GEMINI_API_KEY },
+    body: JSON.stringify(body),
   });
 
   if (!res.ok) {
-    console.error('Error de Groq:', res.status, await res.text());
+    console.error('Error de Gemini:', res.status, await res.text());
     return 'Tuve un problema para pensar la respuesta, intenta de nuevo en un momento 🙏';
   }
 
   const data = await res.json();
-  const choice = data.choices?.[0]?.message;
+  const parts = data.candidates?.[0]?.content?.parts || [];
+  const functionCallPart = parts.find((p) => p.functionCall);
   let reply;
 
-  const toolCall = choice?.tool_calls?.[0];
-  if (toolCall?.function?.name === 'agendar_cita') {
-    let args;
+  if (functionCallPart?.functionCall?.name === 'agendar_cita') {
+    const args = functionCallPart.functionCall.args || {};
+
     try {
-      args = JSON.parse(toolCall.function.arguments);
-    } catch {
-      args = null;
-    }
+      console.log("args fecha y hora: ",args);
+      
+      const resultado = await asignarEmpleadoDisponible(args.fecha, args.hora);
+      console.log("resultado: ",resultado);
 
-    if (!args) {
-      reply = 'No logré entender bien los datos de la cita, ¿me confirmas nombre, servicio, fecha y hora?';
-    } else {
-      try {
-        const resultado = await asignarEmpleadoDisponible(args.fecha, args.hora);
+      if (!resultado.empleado) {
+        const horaCercana = await buscarHorarioCercano(args.fecha, args.hora);
 
-        if (!resultado.empleado) {
-          const horaCercana = await buscarHorarioCercano(args.fecha, args.hora);
-
-          if (resultado.motivo === 'comida') {
-            reply = horaCercana
-              ? `A las ${args.hora} es nuestro horario de comida, no podemos agendar en ese rango. Pero sí tengo disponible a las ${horaCercana} ese mismo día, ¿te agendo a esa hora?`
-              : `A las ${args.hora} es horario de comida y no encontré otro espacio cercano ese día. ¿Quieres intentar otro día?`;
-          } else {
-            reply = horaCercana
-              ? `Lo siento, a las ${args.hora} no tenemos espacio, pero sí tengo disponible a las ${horaCercana} ese mismo día. ¿Te agendo a esa hora?`
-              : `Lo siento, no tenemos espacio disponible el ${args.fecha} cerca de las ${args.hora}. ¿Quieres intentar otro día?`;
-          }
+        if (resultado.motivo === 'comida') {
+          reply = horaCercana
+            ? `A las ${args.hora} es nuestro horario de comida, no podemos agendar en ese rango. Pero sí tengo disponible a las ${horaCercana} ese mismo día, ¿te agendo a esa hora?`
+            : `A las ${args.hora} es horario de comida y no encontré otro espacio cercano ese día. ¿Quieres intentar otro día?`;
         } else {
-          await crearCitaEnCalendario({ ...args, calendarId: resultado.empleado.calendarId });
-          reply = `¡Listo, ${args.nombre_cliente}! Tu cita de "${args.servicio}" quedó agendada el ${args.fecha} a las ${args.hora} con ${resultado.empleado.nombre}. Te esperamos 💈`;
+          reply = horaCercana
+            ? `Lo siento, a las ${args.hora} no tenemos espacio, pero sí tengo disponible a las ${horaCercana} ese mismo día. ¿Te agendo a esa hora?`
+            : `Lo siento, no tenemos espacio disponible el ${args.fecha} cerca de las ${args.hora}. ¿Quieres intentar otro día?`;
         }
-      } catch (err) {
-        console.error('Error agendando cita:', err.message);
-        reply = 'Tuve un problema agendando tu cita, ¿puedes confirmarme otra vez la fecha y hora?';
+      } else {
+        await crearCitaEnCalendario({ ...args, calendarId: resultado.empleado.calendarId });
+        reply = `¡Listo, ${args.nombre_cliente}! Tu cita de "${args.servicio}" quedó agendada el ${args.fecha} a las ${args.hora} con ${resultado.empleado.nombre}. Te esperamos 💈`;
       }
+    } catch (err) {
+      console.error('Error agendando cita:', err.message);
+      reply = 'Tuve un problema agendando tu cita, ¿puedes confirmarme otra vez la fecha y hora?';
     }
   } else {
-    reply = choice?.content?.trim() || 'No supe qué responder 😅';
+    const textPart = parts.find((p) => p.text);
+    reply = textPart?.text?.trim() || 'No supe qué responder 😅';
   }
 
   history.push({ role: 'assistant', content: reply });
